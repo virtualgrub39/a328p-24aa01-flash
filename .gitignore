@@ -1,0 +1,8 @@
+.cache
+*.o
+*.hex
+*.elf
+a328p-24aa01-flasher
+test.bin
+protocol.md
+compile_commands.json
