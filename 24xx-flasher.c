@@ -1,12 +1,18 @@
 #include <fcntl.h>
+#include <getopt.h>
 #include <sys/sendfile.h>
+#include <sys/types.h>
 #include <termios.h>
 #include <unistd.h>
 
-#include <cerrno>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "eeprom/eeprom_defs.h"
 
 #define ASCII_ACK 0x06
 #define ASCII_NACK 0x15
@@ -105,25 +111,15 @@ copy_file_to_tty (int ttyfd, FILE *binfp, size_t len)
 }
 
 static int
-tty_command (int ttyfd, char kind, uint8_t twi_addr, uint8_t mem_addr, uint8_t len)
+tty_command (int ttyfd, const uint8_t *command, size_t len)
 {
-    // TODO: accept TWI address
-    uint8_t command[] = { (uint8_t)kind, twi_addr, mem_addr, len };
-    // command[4] = calculate_xor (command, 4);
+    if (write_bytes (ttyfd, command, len) < 0)
+        return -1;
 
-    if (write_bytes (ttyfd, command, sizeof (command)) < 0)
-    {
-        perror ("write(TTY-FD)");
-        return 0;
-    }
-
-    // Read ACK/NACK
+        // Read ACK/NACK
     uint8_t b;
     if (read_bytes (ttyfd, &b, 1) < 0)
-    {
-        perror ("read(TTY-FD)");
-        return 0;
-    }
+        return -1;
 
     switch (b)
     {
@@ -137,7 +133,7 @@ tty_command (int ttyfd, char kind, uint8_t twi_addr, uint8_t mem_addr, uint8_t l
         }
 
         // TODO: Write error string instead of error code
-        fprintf (stderr, "Received NACK with error 0x%02X\n", b);
+        fprintf (stderr, "Received NACK with error '%c'\n", b);
         return 0;
     default:
         fprintf (stderr, "Invalid MCU response: 0x%02X\n", b);
@@ -224,17 +220,115 @@ diff_buffers (const uint8_t *local, const uint8_t *remote, size_t len)
     }
 }
 
+void
+usage (const char *progname)
+{
+    fprintf (stdout, "Usage: %s <FLAGS> <ARGS>\n", progname);
+    fprintf (stdout, "FLAGS:\n");
+    fprintf (stdout, "\t-h, --help        - display this message\n");
+    fprintf (stdout, "\t-l, --eeprom-list - list all supported eeprom models\n");
+    fprintf (stdout, "ARGS:\n");
+    fprintf (stdout, "\t-t, --tty <PATH-TO-TTY>  - set path to UART-USB bridge connected to MCU\n");
+    fprintf (stdout, "\t-b, --bin <PATH-TO-BIN>  - set path to binary file, that will be flashed to EEPROM\n");
+    fprintf (stdout, "\t-e, --eeprom <MODEL>     - set model of eeprom\n");
+}
+
+void
+eeprom_list (void)
+{
+    fprintf (stdout, "List of supported eeprom models:\n");
+
+    for (size_t i = 0; i < eeprom_defs_count; ++i)
+    {
+        fprintf (stdout, "\t%s\n", eeprom_defs[i].name);
+    }
+}
+
+static const struct option lopts[] = {
+    { "help", no_argument, NULL, 'h' },        { "tty", required_argument, NULL, 't' },
+    { "bin", required_argument, NULL, 'b' },   { "eeprom", required_argument, NULL, 'e' },
+    { "eeprom-list", no_argument, NULL, 'l' }, { NULL, 0, NULL, 0 },
+};
+
+
 int
 main (int argc, char *argv[])
 {
-    if (argc < 3)
+
+    char *tty_path = NULL;
+    char *bin_path = NULL;
+    char *eeprom_model = NULL;
+
+    int ch;
+    const char *optstr = "hlt:b:e:";
+
+    while ((ch = getopt_long (argc, argv, optstr, lopts, NULL)) != -1)
     {
-        fprintf (stderr, "Usage: %s TTY-PATH BIN-PATH\n", argv[0]);
+        switch (ch)
+        {
+        case 't':
+            tty_path = optarg;
+            break;
+        case 'b':
+            bin_path = optarg;
+            break;
+        case 'e':
+            eeprom_model = optarg;
+            break;
+        case 'h':
+            usage (argv[0]);
+            return 0;
+        case 'l':
+            eeprom_list ();
+            return 0;
+        case '?':
+            fprintf (stderr, "Unknown option: %s\n", argv[optind]);
+            return 1;
+        case ':':
+            fprintf (stderr, "Missing argument to option %s\n", argv[optind]);
+            return 1;
+        default:
+            fprintf(stderr, "?[%i]: %s\n",optind,  argv[optind]);
+            return 1;
+        }
+    }
+
+    if (!tty_path)
+    {
+        fprintf (stderr, "Missing argument: tty\n");
         return 1;
     }
 
-    const char *tty_path = argv[1];
-    const char *bin_path = argv[2];
+    if (!bin_path)
+    {
+        fprintf (stderr, "Missing argument: bin\n");
+        return 1;
+    }
+
+    if (!eeprom_model)
+    {
+        fprintf (stderr, "Missing argument: eeprom\n");
+        return 1;
+    }
+
+    ssize_t eeprom_model_idx = -1;
+    for (size_t i = 0; i < eeprom_defs_count; ++i)
+    {
+        if (strcmp (eeprom_model, eeprom_defs[i].name) == 0)
+        {
+            eeprom_model_idx = i;
+            break;
+        }
+    }
+
+    if (eeprom_model_idx == -1)
+    {
+        fprintf (stderr,
+                 "Unknown eeprom model: %s\n"
+                 "Use --eeprom-list to print list of supported devices\n",
+                 eeprom_model);
+        return 1;
+    }
 
     int ttyfd = tty_open (tty_path);
     if (ttyfd < 0)
@@ -267,14 +361,38 @@ main (int argc, char *argv[])
         goto main_deinit_all;
     }
 
-    if (bin_len > UINT8_MAX)
+    if (bin_len > UINT16_MAX)
     {
-        fprintf (stderr, "Binary file to large to flash");
+        fprintf (stderr, "Binary file to large to flash\n");
         goto main_deinit_all;
     }
 
+    { // upload eeprom config
+        uint8_t command[] = {
+            'c',
+            eeprom_defs[eeprom_model_idx].capacity_bytes,
+            (eeprom_defs[eeprom_model_idx].capacity_bytes >> 8),
+            eeprom_defs[eeprom_model_idx].address_width_bytes,
+            eeprom_defs[eeprom_model_idx].page_write_time_ms,
+            eeprom_defs[eeprom_model_idx].page_size_bytes,
+            eeprom_defs[eeprom_model_idx].flags,
+        };
+
+        int result = tty_command (ttyfd, command, sizeof (command));
+        if (result < 0)
+        {
+            perror ("TTY-COMMAND(READ)");
+            goto main_deinit_all;
+        }
+        else if (result == 0)
+            goto main_deinit_all;
+    }
+
     { // attempt to write BIN-FP contents to TTY-FD
-        int result = tty_command (ttyfd, 'w', 0x50, 0x00, bin_len);
+        uint8_t command[] = { 'w', 0x50, 0x00, 0x00, bin_len, (bin_len >> 8) };
+
+        int result = tty_command (ttyfd, command, sizeof (command));
+
         if (result < 0)
         {
             perror ("TTY-COMMAND(READ)");
@@ -301,14 +419,15 @@ main (int argc, char *argv[])
         }
 
         uint8_t ack[2];
-        read_bytes(ttyfd, ack, 2);
+        read_bytes (ttyfd, ack, 2);
         if (ack[0] != ASCII_ACK)
         {
-            fprintf(stderr, "%s did not acknowledge write\n", tty_path);
+            fprintf (stderr, "%s did not acknowledge write\n", tty_path);
             goto main_deinit_all;
-        } else if (ack[1] != bin_len)
+        }
+        else if (ack[1] != bin_len)
         {
-            fprintf(stderr, "ACK data length mismatch\n");
+            fprintf (stderr, "ACK data length mismatch\n");
             goto main_deinit_all;
         }
 
@@ -316,7 +435,8 @@ main (int argc, char *argv[])
     }
 
     { // verify written bytes
-        int result = tty_command (ttyfd, 'r', 0x50, 0x00, bin_len);
+        uint8_t command[] = { 'r', 0x50, 0x00, 0x00, bin_len, (bin_len >> 8) };
+        int result = tty_command (ttyfd, command, sizeof (command));
         if (result < 0)
         {
             perror ("TTY-COMMAND(READ)");
@@ -328,8 +448,8 @@ main (int argc, char *argv[])
         // Compare file and stream
         // This is a crude approach, but works with small bin-files.
 
-        uint8_t *remote_data = new uint8_t[bin_len];
-        uint8_t *bin_data = new uint8_t[bin_len];
+        uint8_t *remote_data = malloc (bin_len);
+        uint8_t *bin_data = malloc (bin_len);
 
         if (read_bytes (ttyfd, remote_data, bin_len) < 0)
         {
@@ -348,8 +468,8 @@ main (int argc, char *argv[])
         diff_buffers (bin_data, remote_data, bin_len);
 
     verify_cleanup:
-        delete[] remote_data;
-        delete[] bin_data;
+        free (remote_data);
+        free (bin_data);
     }
 
     retval = 0;
