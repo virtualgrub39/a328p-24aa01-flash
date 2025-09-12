@@ -24,7 +24,7 @@
 #define TWI_DATA_RECV_ACK 0x50  // Data received, ACK returned
 #define TWI_DATA_RECV_NACK 0x58 // Data received, NACK returned
 
-volatile enum mcu_state mcu_state;
+volatile uint8_t mcu_state;
 volatile struct eeprom_definition eeprom_config;
 
 static volatile uint8_t rx_buf[USART_BUF_SIZE];
@@ -36,7 +36,7 @@ static volatile uint8_t tx_head = 0;
 static volatile uint8_t tx_tail = 0;
 
 static inline void
-usart0_init (uint8_t ubrr)
+usart0_init (uint16_t ubrr)
 {
     UCSR0A &= ~(1 << U2X0);               /* Asynchronous Normal Mode */
     UBRR0H = (uint8_t)(ubrr >> 8);        /* Baud-rate hb */
@@ -67,6 +67,7 @@ mcu_init (void)
 void
 mcu_panic (void)
 {
+    cli ();
     while (1)
         ;
 }
@@ -276,4 +277,22 @@ ISR (USART_RX_vect)
 
     if (mcu_state == MCU_STATE_WAITING_FOR_COMMAND)
         mcu_state = MCU_STATE_COMMAND_READY;
+}
+
+uint8_t mcu_state_get(void)
+{
+    uint8_t state;
+    ATOMIC_BLOCK (ATOMIC_RESTORESTATE)
+    {
+        state = mcu_state;
+    }
+    return state;
+}
+
+void mcu_state_set(uint8_t state)
+{
+    ATOMIC_BLOCK (ATOMIC_RESTORESTATE)
+    {
+        mcu_state = state;
+    }
 }

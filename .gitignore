@@ -6,3 +6,5 @@
 test.bin
 protocol.md
 compile_commands.json
+*.su
+*.dfinish

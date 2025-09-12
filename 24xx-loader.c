@@ -9,11 +9,15 @@
 'o' - read/write out of eeprom address bounds
 */
 
+static uint8_t local_buf[STREAM_CHUNK_SIZE];
+
 static char
 loader_do_command (void)
 {
-    if (mcu_state != MCU_STATE_COMMAND_READY)
-        mcu_panic ();
+    if (mcu_state_get () != MCU_STATE_COMMAND_READY)
+        return -'s';
+
+    mcu_state_set (MCU_STATE_BUSY_COMMAND);
 
     uint8_t cmd;
     uart_rx (&cmd, sizeof (cmd));
@@ -49,10 +53,10 @@ loader_do_command (void)
         return 0;
     }
     case 'r':
-        mcu_state = MCU_STATE_BUSY_READING;
+        mcu_state_set (MCU_STATE_BUSY_READING);
         break;
     case 'w':
-        mcu_state = MCU_STATE_BUSY_WRITING;
+        mcu_state_set (MCU_STATE_BUSY_WRITING);
         break;
     default:
         return -'c';
@@ -70,8 +74,8 @@ loader_do_command (void)
     if (mem_addr + count > eeprom_config.capacity_bytes)
         return -'o';
 
-    cmd = ASCII_CHAR_ACK;
-    uart_tx (&cmd, sizeof (cmd));
+    data[0] = ASCII_CHAR_ACK;
+    uart_tx (data, 1);
 
 #ifndef STREAM_CHUNK_SIZE
 #warning "STREAM_CHUNK_SIZE not set. Using default value of 64."
@@ -79,9 +83,8 @@ loader_do_command (void)
 #endif
 
     uint16_t remaining = count;
-    uint8_t local_buf[STREAM_CHUNK_SIZE];
 
-    switch (mcu_state)
+    switch (mcu_state_get ())
     {
     case MCU_STATE_BUSY_READING: {
 
@@ -112,10 +115,9 @@ loader_do_command (void)
     }
     break;
     default:
-        mcu_panic ();
+        mcu_state_set (MCU_STATE_PANIC);
+        return -'k';
     }
-
-    mcu_state = MCU_STATE_WAITING_FOR_COMMAND;
 
     return 0;
 }
@@ -125,9 +127,9 @@ main (void)
 {
     mcu_init ();
 
-    while (mcu_state != MCU_STATE_PANIC)
+    while (mcu_state_get () != MCU_STATE_PANIC)
     {
-        if (mcu_state == MCU_STATE_COMMAND_READY)
+        if (mcu_state_get () == MCU_STATE_COMMAND_READY)
         {
             char result = loader_do_command ();
             if (result < 0)
@@ -135,6 +137,7 @@ main (void)
                 uint8_t response[] = { ASCII_CHAR_NACK, (uint8_t)-result };
                 uart_tx (response, sizeof (response));
             }
+            mcu_state_set (MCU_STATE_WAITING_FOR_COMMAND);
         }
 
         mcu_delay_us (1000);

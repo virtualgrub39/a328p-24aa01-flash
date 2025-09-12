@@ -116,7 +116,7 @@ tty_command (int ttyfd, const uint8_t *command, size_t len)
     if (write_bytes (ttyfd, command, len) < 0)
         return -1;
 
-        // Read ACK/NACK
+    // Read ACK/NACK
     uint8_t b;
     if (read_bytes (ttyfd, &b, 1) < 0)
         return -1;
@@ -126,14 +126,22 @@ tty_command (int ttyfd, const uint8_t *command, size_t len)
     case ASCII_ACK:
         break;
     case ASCII_NACK:
-        if (read_bytes (ttyfd, &b, 1) < 0) // Reason (1-byte, errno like)
+        if (read_bytes (ttyfd, &b, 1) < 0)
         {
             perror ("read(TTY-FD)");
             return 0;
         }
+        if (b == 'c')
+        {
+            if (read_bytes (ttyfd, &b, 1) < 0)
+            {
+                perror ("read(TTY-FD)");
+                return 0;
+            }
 
-        // TODO: Write error string instead of error code
-        fprintf (stderr, "Received NACK with error '%c'\n", b);
+            fprintf(stderr, "Invalid command: 0x%02X\n", b);
+        } else
+            fprintf (stderr, "Received NACK with error '%c'\n", b);
         return 0;
     default:
         fprintf (stderr, "Invalid MCU response: 0x%02X\n", b);
@@ -367,11 +375,14 @@ main (int argc, char *argv[])
         goto main_deinit_all;
     }
 
+    fprintf(stdout, "Setting parameters for %s... ", eeprom_model);
+    fflush(stdout);
+
     { // upload eeprom config
         uint8_t command[] = {
             'c',
             eeprom_defs[eeprom_model_idx].capacity_bytes,
-            (eeprom_defs[eeprom_model_idx].capacity_bytes >> 8),
+            (uint8_t)(eeprom_defs[eeprom_model_idx].capacity_bytes >> 8),
             eeprom_defs[eeprom_model_idx].address_width_bytes,
             eeprom_defs[eeprom_model_idx].page_write_time_ms,
             eeprom_defs[eeprom_model_idx].page_size_bytes,
@@ -381,12 +392,16 @@ main (int argc, char *argv[])
         int result = tty_command (ttyfd, command, sizeof (command));
         if (result < 0)
         {
-            perror ("TTY-COMMAND(READ)");
+            perror ("TTY-COMMAND");
             goto main_deinit_all;
         }
         else if (result == 0)
             goto main_deinit_all;
     }
+
+    fprintf(stdout, "done\n");
+    fprintf(stdout, "Writing %lu bytes to %s...", bin_len, tty_path);
+    fflush(stdout);
 
     { // attempt to write BIN-FP contents to TTY-FD
         uint8_t command[] = { 'w', 0x50, 0x00, 0x00, bin_len, (bin_len >> 8) };
@@ -422,7 +437,7 @@ main (int argc, char *argv[])
         read_bytes (ttyfd, ack, 2);
         if (ack[0] != ASCII_ACK)
         {
-            fprintf (stderr, "%s did not acknowledge write\n", tty_path);
+            fprintf (stderr, "%s did not acknowledge write (0x%02X), error: %c\n", tty_path, ack[0], ack[1]);
             goto main_deinit_all;
         }
         else if (ack[1] != bin_len)
@@ -431,6 +446,7 @@ main (int argc, char *argv[])
             goto main_deinit_all;
         }
 
+        fprintf(stdout, "done\n");
         fprintf (stdout, "%lu bytes written from %s to %s. Verifying...\n", n, bin_path, tty_path);
     }
 
